@@ -11,8 +11,8 @@ WebServer server(80);
 Preferences prefs;
 
 // ================= PARÂMETROS CONFIGURÁVEIS (SALVOS NA NVS) =================
-String p1TargetName = "CELULAR_1";
-String p2TargetName = "CELULAR_2";
+String p1TargetName = "phone_GnF";
+String p2TargetName = "phone_gmq";
 int rssiNearThreshold = -72;   // Mais próximo que -72 dBm = "Perto"
 unsigned long sadAfterMin   = 15; // Minutos longe para ficar triste
 unsigned long sleepAfterMin = 60; // Minutos longe para dormir
