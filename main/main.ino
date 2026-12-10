@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <NimBLEDevice.h>
 #include <TFT_eSPI.h>
+#include "cat_sprites.h" // Deve estar na mesma pasta do main.ino
 
 // ================= OBJETOS GLOBAIS =================
 TFT_eSPI tft = TFT_eSPI();
@@ -13,7 +14,7 @@ Preferences prefs;
 // ================= PARÂMETROS CONFIGURÁVEIS (SALVOS NA NVS) =================
 String p1TargetName = "phone_GnF";
 String p2TargetName = "phone_gmq";
-int rssiNearThreshold = -72;   // Mais próximo que -72 dBm = "Perto"
+int rssiNearThreshold = -72;      // Mais próximo que -72 dBm = "Perto"
 unsigned long sadAfterMin   = 15; // Minutos longe para ficar triste
 unsigned long sleepAfterMin = 60; // Minutos longe para dormir
 
@@ -29,23 +30,48 @@ bool wifiPortalActive = false;
 unsigned long wifiStartTime = 0;
 const unsigned long WIFI_TIMEOUT_MS = 120000; // 2 minutos ligado ao iniciar
 
-// ================= ESTADOS DO GATINHO =================
-enum CatMood {
-  MOOD_BOTH_TOGETHER, // Os dois celulares perto!
-  MOOD_HAPPY_ONE,     // Um celular bem perto
-  MOOD_IDLE,          // Perto, mas em repouso
-  MOOD_SAD,           // Longe há algum tempo
-  MOOD_SLEEP,         // Longe há muito tempo
-  MOOD_WIFI_CONFIG    // Modo configuração Wi-Fi ativo
+// ================= ESTADOS E ANIMAÇÕES (11 LINHAS DO SPRITESHEET) =================
+enum CatAnim {
+  ANIM_IDLE     = 0,  // Linha 1: Parado e piscando
+  ANIM_WALK     = 1,  // Linha 2: Andando
+  ANIM_RUN      = 2,  // Linha 3: Correndo
+  ANIM_SIT      = 3,  // Linha 4: Sentado
+  ANIM_SLEEP    = 4,  // Linha 5: Dormindo (Zzz)
+  ANIM_JUMP     = 5,  // Linha 6: Pulando
+  ANIM_PLAY     = 6,  // Linha 7: Brincando com as patinhas
+  ANIM_STRETCH  = 7,  // Linha 8: Espreguiçando
+  ANIM_LOVE     = 8,  // Linha 9: Apaixonado (olhos de coração)
+  ANIM_SAD      = 9,  // Linha 10: Triste / chorando
+  ANIM_TOGETHER = 10  // Linha 11: Com o gatinho cinza
 };
 
-CatMood currentMood = MOOD_IDLE;
+// Velocidade de cada animação em ms por quadro
+const uint16_t ANIM_SPEED_MS[11] = {
+  280, // 0: Idle
+  140, // 1: Walk
+  95,  // 2: Run
+  320, // 3: Sit
+  450, // 4: Sleep
+  130, // 5: Jump
+  160, // 6: Play
+  240, // 7: Stretch
+  200, // 8: Love
+  260, // 9: Sad
+  240  // 10: Together
+};
+
+CatAnim currentAnim = ANIM_IDLE;
+CatAnim previousSteadyAnim = ANIM_IDLE;
+uint8_t currentFrame = 0;
 unsigned long lastAnimFrame = 0;
-int animStep = 0;
+
+// Controle de animações transitórias (pulo ao chegar, espreguiçar ao acordar)
+CatAnim transientAnim = ANIM_IDLE;
+unsigned long transientUntil = 0;
 
 // ================= CALLBACK DE SCAN BLE =================
-class MyAdvertisedDeviceCallbacks : public NimBLEAdvertisedDeviceCallbacks {
-  void onResult(NimBLEAdvertisedDevice* advertisedDevice) override {
+class MyAdvertisedDeviceCallbacks : public NimBLEScanCallbacks {
+  void onResult(const NimBLEAdvertisedDevice* advertisedDevice) override {
     if (!advertisedDevice->haveName()) return;
 
     String devName = advertisedDevice->getName().c_str();
@@ -53,7 +79,6 @@ class MyAdvertisedDeviceCallbacks : public NimBLEAdvertisedDeviceCallbacks {
 
     if (devName == p1TargetName) {
       lastSeenP1 = millis();
-      // Filtro exponencial (EMA) para suavizar oscilações de sinal
       rssiP1 = (rssiP1 < -95) ? rssi : (0.7 * rssiP1 + 0.3 * rssi);
     } 
     else if (devName == p2TargetName) {
@@ -66,8 +91,8 @@ class MyAdvertisedDeviceCallbacks : public NimBLEAdvertisedDeviceCallbacks {
 // ================= MEMÓRIA PERMANENTE (NVS) =================
 void loadSettings() {
   prefs.begin("chaveiro", true);
-  p1TargetName      = prefs.getString("p1", "CELULAR_1");
-  p2TargetName      = prefs.getString("p2", "CELULAR_2");
+  p1TargetName      = prefs.getString("p1", "phone_GnF");
+  p2TargetName      = prefs.getString("p2", "phone_gmq");
   rssiNearThreshold = prefs.getInt("rssi", -72);
   sadAfterMin       = prefs.getULong("sad", 15);
   sleepAfterMin     = prefs.getULong("sleep", 60);
@@ -152,101 +177,43 @@ void stopWifiPortal() {
   wifiPortalActive = false;
 }
 
-// ================= DESENHO DAS EXPRESSÕES NO SPRITE =================
-void drawCatFrame(CatMood mood, int step) {
+// ================= CONTROLE E DESENHO DOS SPRITES =================
+void setCatAnim(CatAnim newAnim) {
+  if (currentAnim != newAnim) {
+    currentAnim = newAnim;
+    currentFrame = 0;
+    lastAnimFrame = 0;
+  }
+}
+
+void triggerTransientAnim(CatAnim anim, unsigned long durationMs) {
+  transientAnim = anim;
+  transientUntil = millis() + durationMs;
+  setCatAnim(anim);
+}
+
+void drawCatSpriteFrame(CatAnim anim, uint8_t frame, bool showWifiOverlay) {
   faceSprite.fillSprite(TFT_BLACK);
 
-  // Orelhas base
-  faceSprite.fillTriangle(45, 75, 70, 25, 95, 65, TFT_WHITE);
-  faceSprite.fillTriangle(195, 75, 170, 25, 145, 65, TFT_WHITE);
-  faceSprite.fillTriangle(55, 70, 72, 35, 88, 65, TFT_PINK);
-  faceSprite.fillTriangle(185, 70, 168, 35, 152, 65, TFT_PINK);
+  int16_t posX = (240 - SPRITE_W) / 2;
+  int16_t posY = showWifiOverlay ? 36 : ((240 - SPRITE_H) / 2);
 
-  // Bigodes
-  faceSprite.drawLine(25, 130, 65, 135, TFT_LIGHTGREY);
-  faceSprite.drawLine(25, 145, 65, 145, TFT_LIGHTGREY);
-  faceSprite.drawLine(175, 135, 215, 130, TFT_LIGHTGREY);
-  faceSprite.drawLine(175, 145, 215, 145, TFT_LIGHTGREY);
-
-  // Focinho
-  faceSprite.fillTriangle(114, 135, 126, 135, 120, 143, TFT_PINK);
-
-  int bounce = (step % 2 == 0) ? 0 : -4; // Pequeno movimento de respiração
-
-  if (mood == MOOD_WIFI_CONFIG) {
-    // Olhos piscando em azul + texto de IP
-    faceSprite.fillCircle(80, 105, 14, TFT_CYAN);
-    faceSprite.fillCircle(160, 105, 14, TFT_CYAN);
-    faceSprite.setTextColor(TFT_CYAN, TFT_BLACK);
-    faceSprite.drawCentreString("Wi-Fi: Chaveiro-Gatinho", 120, 170, 2);
-    faceSprite.drawCentreString("IP: 192.168.4.1", 120, 190, 2);
-  }
-  else if (mood == MOOD_BOTH_TOGETHER) {
-    // Olhos de coração pulsando!
-    int r = (step % 2 == 0) ? 10 : 13;
-    faceSprite.fillCircle(74, 100 + bounce, r, TFT_RED);
-    faceSprite.fillCircle(88, 100 + bounce, r, TFT_RED);
-    faceSprite.fillTriangle(64, 104 + bounce, 98, 104 + bounce, 81, 124 + bounce, TFT_RED);
-
-    faceSprite.fillCircle(152, 100 + bounce, r, TFT_RED);
-    faceSprite.fillCircle(166, 100 + bounce, r, TFT_RED);
-    faceSprite.fillTriangle(142, 104 + bounce, 176, 104 + bounce, 159, 124 + bounce, TFT_RED);
-
-    // Sorriso ':3'
-    faceSprite.drawCircle(113, 148 + bounce, 7, TFT_WHITE);
-    faceSprite.drawCircle(127, 148 + bounce, 7, TFT_WHITE);
-    faceSprite.fillRect(105, 140 + bounce, 30, 8, TFT_BLACK);
-  }
-  else if (mood == MOOD_HAPPY_ONE) {
-    // Olhos arqueados felizes (^ ^)
-    faceSprite.fillCircle(80, 110 + bounce, 16, TFT_WHITE);
-    faceSprite.fillCircle(80, 116 + bounce, 16, TFT_BLACK);
-    faceSprite.fillCircle(160, 110 + bounce, 16, TFT_WHITE);
-    faceSprite.fillCircle(160, 116 + bounce, 16, TFT_BLACK);
-
-    faceSprite.drawCircle(113, 148 + bounce, 7, TFT_WHITE);
-    faceSprite.drawCircle(127, 148 + bounce, 7, TFT_WHITE);
-    faceSprite.fillRect(105, 140 + bounce, 30, 8, TFT_BLACK);
-  }
-  else if (mood == MOOD_IDLE) {
-    // Olhos abertos piscando ocasionalmente
-    if (step % 8 == 0) {
-      faceSprite.fillRect(65, 105, 30, 4, TFT_WHITE);
-      faceSprite.fillRect(145, 105, 30, 4, TFT_WHITE);
-    } else {
-      faceSprite.fillCircle(80, 105 + bounce, 15, TFT_WHITE);
-      faceSprite.fillCircle(82, 105 + bounce, 7, TFT_BLACK);
-      faceSprite.fillCircle(160, 105 + bounce, 15, TFT_WHITE);
-      faceSprite.fillCircle(162, 105 + bounce, 7, TFT_BLACK);
+  // Lê os pixels da Flash (PROGMEM) e desenha no buffer ignorando o CHROMA_KEY
+  const uint16_t* spriteData = CAT_ANIMS[anim][frame];
+  for (int16_t y = 0; y < SPRITE_H; y++) {
+    for (int16_t x = 0; x < SPRITE_W; x++) {
+      uint16_t color = pgm_read_word(&spriteData[y * SPRITE_W + x]);
+      if (color != CHROMA_KEY) {
+        faceSprite.drawPixel(posX + x, posY + y, color);
+      }
     }
-    faceSprite.drawLine(112, 152, 128, 152, TFT_WHITE);
   }
-  else if (mood == MOOD_SAD) {
-    // Sobrancelhas caídas + lágrima animada
-    faceSprite.fillCircle(80, 110, 14, TFT_WHITE);
-    faceSprite.fillCircle(80, 113, 7, TFT_BLACK);
-    faceSprite.fillTriangle(60, 90, 100, 90, 60, 105, TFT_BLACK);
 
-    faceSprite.fillCircle(160, 110, 14, TFT_WHITE);
-    faceSprite.fillCircle(160, 113, 7, TFT_BLACK);
-    faceSprite.fillTriangle(140, 90, 180, 90, 180, 105, TFT_BLACK);
-
-    // Lágrima caindo
-    int tearY = 122 + (step % 4) * 8;
-    faceSprite.fillCircle(65, tearY, 4, TFT_CYAN);
-
-    // Boquinha triste
-    faceSprite.drawCircle(120, 162, 10, TFT_WHITE);
-    faceSprite.fillRect(108, 162, 24, 12, TFT_BLACK);
-  }
-  else if (mood == MOOD_SLEEP) {
-    // Olhos fechados + "Zzz" flutuando
-    faceSprite.drawLine(65, 110, 95, 110, TFT_WHITE);
-    faceSprite.drawLine(145, 110, 175, 110, TFT_WHITE);
-    faceSprite.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    int zOffset = (step % 3) * 6;
-    faceSprite.drawString("z", 175, 80 - zOffset, 2);
-    faceSprite.drawString("Z", 188, 65 - zOffset, 4);
+  // Exibe os dados do Wi-Fi abaixo do gatinho apenas enquanto o portal estiver ativo
+  if (showWifiOverlay) {
+    faceSprite.setTextColor(TFT_CYAN, TFT_BLACK);
+    faceSprite.drawCentreString("Wi-Fi: Chaveiro-Gatinho", 120, 162, 2);
+    faceSprite.drawCentreString("IP: 192.168.4.1", 120, 182, 2);
   }
 
   faceSprite.pushSprite(0, 0);
@@ -259,10 +226,12 @@ void setup() {
 
   loadSettings();
 
-  // Inicializa Display e Sprite em RAM/PSRAM (elimina flickering)
+  // Inicializa Display e Sprite em RAM/PSRAM
   tft.init();
   tft.setRotation(0);
+  tft.setSwapBytes(true); // Necessário para enviar RGB565 do buffer para o GC9A01
   tft.fillScreen(TFT_BLACK);
+
   faceSprite.setColorDepth(16);
   faceSprite.createSprite(240, 240);
 
@@ -272,11 +241,11 @@ void setup() {
   // Inicia BLE Scan contínuo
   NimBLEDevice::init("");
   NimBLEScan* pScan = NimBLEDevice::getScan();
-  pScan->setAdvertisedDeviceCallbacks(new MyAdvertisedDeviceCallbacks(), true);
+  pScan->setScanCallbacks(new MyAdvertisedDeviceCallbacks(), true);
   pScan->setActiveScan(true);
   pScan->setInterval(100);
   pScan->setWindow(80);
-  pScan->start(0, nullptr, false); // Scan contínuo em segundo plano
+  pScan->start(0, false);
 }
 
 // ================= LOOP PRINCIPAL =================
@@ -290,7 +259,6 @@ void loop() {
       stopWifiPortal();
     }
   } else {
-    // Se apertar o botão BOOT da placa, reativa o Wi-Fi por 2 minutos
     if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
       startWifiPortal();
     }
@@ -300,33 +268,58 @@ void loop() {
   unsigned long elapsedP1 = (lastSeenP1 == 0) ? 99999999UL : (now - lastSeenP1);
   unsigned long elapsedP2 = (lastSeenP2 == 0) ? 99999999UL : (now - lastSeenP2);
 
-  bool p1Present = (elapsedP1 < 15000); // Visto nos últimos 15s
+  bool p1Present = (elapsedP1 < 15000);
   bool p2Present = (elapsedP2 < 15000);
 
   bool p1Near = p1Present && (rssiP1 >= rssiNearThreshold);
   bool p2Near = p2Present && (rssiP2 >= rssiNearThreshold);
+  bool veryClose = (p1Present && rssiP1 >= (rssiNearThreshold + 12)) ||
+                   (p2Present && rssiP2 >= (rssiNearThreshold + 12));
 
   unsigned long minAbsentTime = min(elapsedP1, elapsedP2);
 
+  // Determina o estado base desejado
+  CatAnim desiredAnim = ANIM_IDLE;
+
   if (wifiPortalActive) {
-    currentMood = MOOD_WIFI_CONFIG;
+    desiredAnim = ANIM_PLAY;
   } else if (p1Near && p2Near) {
-    currentMood = MOOD_BOTH_TOGETHER;
+    desiredAnim = ANIM_TOGETHER;
+  } else if (veryClose) {
+    desiredAnim = ANIM_LOVE;
   } else if (p1Near || p2Near) {
-    currentMood = MOOD_HAPPY_ONE;
+    desiredAnim = ((now / 8000) % 2 == 0) ? ANIM_IDLE : ANIM_SIT;
   } else if (p1Present || p2Present) {
-    currentMood = MOOD_IDLE;
+    desiredAnim = ANIM_WALK;
   } else if (minAbsentTime >= sleepAfterMin * 60000UL) {
-    currentMood = MOOD_SLEEP;
+    desiredAnim = ANIM_SLEEP;
   } else if (minAbsentTime >= sadAfterMin * 60000UL) {
-    currentMood = MOOD_SAD;
+    desiredAnim = ANIM_SAD;
   } else {
-    currentMood = MOOD_IDLE;
+    desiredAnim = ANIM_SIT;
   }
 
-  // 3. Atualiza animação da tela a cada 350 ms
-  if (now - lastAnimFrame >= 350) {
+  // Dispara reações especiais na transição de estado
+  if (!wifiPortalActive && desiredAnim != previousSteadyAnim) {
+    if (previousSteadyAnim == ANIM_SLEEP && (p1Present || p2Present)) {
+      triggerTransientAnim(ANIM_STRETCH, 2400);
+    } else if (previousSteadyAnim == ANIM_SAD && (p1Near || p2Near)) {
+      triggerTransientAnim(ANIM_JUMP, 2000);
+    }
+    previousSteadyAnim = desiredAnim;
+  }
+
+  // Usa a animação transitória se ainda estiver dentro do tempo dela
+  if (now < transientUntil) {
+    setCatAnim(transientAnim);
+  } else {
+    setCatAnim(desiredAnim);
+  }
+
+  // 3. Atualiza o quadro da animação no tempo específico da linha atual
+  if (now - lastAnimFrame >= ANIM_SPEED_MS[currentAnim]) {
     lastAnimFrame = now;
-    drawCatFrame(currentMood, animStep++);
+    drawCatSpriteFrame(currentAnim, currentFrame, wifiPortalActive);
+    currentFrame = (currentFrame + 1) % 4;
   }
 }
