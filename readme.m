@@ -6,6 +6,7 @@
 - randomizar parado e sentado
 - colocar para espriguiçar sempre que dormir
 - acordar quando balançar
+- deixar o together como easter egg de alguns dias juntos
 
 
 Precisa configurar o Arduino IDE e a biblioteca da TFT_eSPI
