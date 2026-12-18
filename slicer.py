@@ -2,8 +2,8 @@ from PIL import Image
 import numpy as np
 
 # --- CONFIGURAÇÕES ---
-INPUT_FILE = "spritesheet.png"
-OUTPUT_HEADER = "cat_sprites.h"
+INPUT_FILE = "spritesheet_dogs.png"
+OUTPUT_HEADER = "dog_sprites.h"
 ROWS = 11
 COLS = 4
 
